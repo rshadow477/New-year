@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Фейерверк из слов</title>
+<meta name="claude:search" content="Живой фейерверк на чёрном небе, где лучи взрывов состоят из фраз «я тебя люблю» на разных языках. Нажатие на небо запускает ракету, есть звук и залп. Code art, салют, fireworks.">
+<style>
+  /* Один тёмный вид: небо на весь экран, кнопки внизу */
+  :root{--sky:#000;--ink:#f5e6c4;--line:#f5e6c440;color-scheme:dark}
+  html,body{height:100%;margin:0;background:var(--sky);overflow:hidden}
+  canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+  nav{position:fixed;bottom:0;left:0;right:0;display:flex;flex-wrap:wrap;gap:8px;justify-content:center;
+      padding:12px max(16px,env(safe-area-inset-right,0px)) calc(12px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
+  button{font:13px system-ui,sans-serif;color:var(--ink);background:#000a;border:1px solid var(--line);border-radius:99px;padding:8px 16px;min-height:44px;touch-action:manipulation;-webkit-user-select:none;user-select:none;cursor:pointer;opacity:.7}
+  button:hover,button[aria-pressed="true"]{opacity:1}
+  button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+</style>
+
+<canvas id="sky" aria-label="Фейерверк из фраз «я тебя люблю». Нажмите, чтобы запустить ракету."></canvas>
+<nav>
+  <button id="soundBtn" aria-pressed="false">Включить звук</button>
+  <button id="salvoBtn">Залп</button>
+</nav>
+
+<script>
+const PHRASES = [
+  "Я тебя люблю","I love you","Je t’aime","Te amo","Ti amo","Ich liebe dich","Te quiero","Eu te amo",
+  "Я тебе кохаю","Я цябе кахаю","Kocham cię","Miluji tě","Обичам те","Volim te","Te iubesc","Szeretlek",
+  "Seni seviyorum","Σ’ αγαπώ","Ik hou van jou","Jag älskar dig","Jeg elsker deg","Rakastan sinua",
+  "我爱你","愛してる","사랑해","أحبك","אני אוהב אותך","मैं तुमसे प्यार करता हूँ","ฉันรักคุณ",
+  "Anh yêu em","Aku cinta kamu","Mahal kita","Nakupenda","Men seni sevaman","Мен сені сүйемін",
+  "Səni sevirəm","Ես քեզ սիրում եմ","მიყვარხარ"
+];
+// розовые и голубые встречаются чаще остальных
+const PINK = ["#ff72b6","#ff9ed2","#ff4f9a"], BLUE = ["#63d0ff","#9be4ff","#4aa8ff"];
+const COLORS = [...PINK,...PINK,...BLUE,...BLUE,"#ffd27a","#ffd27a","#86ffb4","#c79bff","#ff6a6a","#dfeaff","#ffa347"];
+const FONT = "system-ui,'Segoe UI',Roboto,'Noto Sans',sans-serif";
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const view = document.getElementById("sky"), ctx = view.getContext("2d");
+const b1 = document.createElement("canvas"), g1 = b1.getContext("2d");      // свечение
+const b2 = document.createElement("canvas"), g2 = b2.getContext("2d");
+
+let W, H, DPR, R, FS;
+const rockets = [], rays = [], stars = [], sparks = [], flashes = [], smoke = [];
+const sprites = new Map();
+const golds = [];   // огоньки золотых букв
+let clock = 0, nextLaunch = 0, queue = [], hold = null, q = 1;   // q: качество под мощность устройства
+
+const rnd = (a,b)=>a+Math.random()*(b-a);
+const pick = a=>a[Math.random()*a.length|0];
+const clamp = v=>v<0?0:v>1?1:v;
+
+function resize(){
+  const oldW = W;
+  DPR = Math.min(devicePixelRatio||1, 1.5);
+  W = innerWidth; H = innerHeight;
+  view.width = W*DPR; view.height = H*DPR;
+  b1.width = Math.ceil(view.width/4); b1.height = Math.ceil(view.height/4);
+  b2.width = Math.ceil(view.width/12); b2.height = Math.ceil(view.height/12);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  R = Math.max(130, Math.min(W*.34, H*.33, 330));   // радиус взрыва
+  FS = Math.max(10, Math.min(15, R/18));            // размер букв
+  sprites.clear(); if (oldW !== W) golds.length = 0;
+}
+
+/* Фраза рисуется один раз, потом режется на узкие полоски и изгибается вдоль полёта */
+function sprite(line,color,fs){
+  const key = line+color+fs;
+  let s = sprites.get(key);
+  if (s) return s;
+  if (sprites.size > 600) sprites.clear();
+  const c = document.createElement("canvas"), g = c.getContext("2d");
+  const font = `600 ${fs}px ${FONT}`;
+  g.font = font;
+  const w = Math.ceil(g.measureText(line).width)+2, h = Math.ceil(fs*1.8);
+  c.width = w*DPR; c.height = h*DPR;
+  g.scale(DPR,DPR); g.font = font; g.fillStyle = color; g.textBaseline = "middle";
+  g.direction = "ltr";
+  g.fillText(line,1,h/2);
+  s = {c,w,h,fs}; sprites.set(key,s);
+  return s;
+}
+
+/* ---------- цвета и мягкие пятна света ---------- */
+// градиент сердца: от бордового к голубому
+const WINE = [196,16,70], SKY = [88,204,255];
+const GRAD = Array.from({length:8},(_,i)=>"#"+WINE.map((v,j)=>Math.round(v+(SKY[j]-v)*i/7).toString(16).padStart(2,"0")).join(""));
+const gradAt = (x,y)=>GRAD[Math.round(clamp(.5 + x*.45 + y*.3)*7)];
+
+const glows = new Map();
+function glow(color){
+  let c = glows.get(color);
+  if (c) return c;
+  c = document.createElement("canvas"); c.width = c.height = 64;
+  const g = c.getContext("2d"), r = g.createRadialGradient(32,32,0,32,32,32);
+  r.addColorStop(0,"#fff"); r.addColorStop(.12,color); r.addColorStop(.38,color+"44"); r.addColorStop(1,color+"00");
+  g.fillStyle = r; g.fillRect(0,0,64,64);
+  glows.set(color,c);
+  return c;
+}
+const puff = document.createElement("canvas");
+{
+  puff.width = puff.height = 128;
+  const g = puff.getContext("2d");
+  for (let i=0;i<22;i++){
+    const x = 64+rnd(-30,30), y = 64+rnd(-30,30), rad = rnd(14,32);
+    const r = g.createRadialGradient(x,y,0,x,y,rad);
+    r.addColorStop(0,"rgba(150,150,170,.16)"); r.addColorStop(1,"rgba(150,150,170,0)");
+    g.fillStyle = r; g.fillRect(0,0,128,128);
+  }
+}
+
+/* ---------- запуск ---------- */
+function launch(tx,ty,opt={}){
+  tx = tx ?? rnd(W*.06,W*.94);
+  ty = ty ?? rnd(H*.08,H*.6);
+  const x = opt.x ?? tx + rnd(-W*.22,W*.22), y = H+8, T = opt.T ?? rnd(.7,1.2);
+  const gr = 2*(y-ty)/(T*T);
+  const bend = opt.mini||opt.letter ? 0 : rnd(-W*.25,W*.25);          // дуга полёта
+  rockets.push({x,y,vx:(tx-x)/T - bend*T/2,ax:bend,vy:-gr*T,g:gr,t:0,T,trail:[x,y],
+                wob:opt.mini||opt.letter?0:rnd(0,.7),mini:opt.mini,letter:opt.letter,type:opt.type,size:opt.size,color:opt.color ?? pick(COLORS)});
+}
+
+const later = (delay,fn)=>queue.push({at:clock+delay,fn});
+
+/* залп из 3–6 ракет, все разные: вид, цвет и размер не повторяются */
+const TYPES = ["peony","chrysanthemum","willow","palm","crackle","double","ring"];
+const shuffle = a=>{
+  for (let i=a.length-1;i>0;i--){ const j = Math.random()*(i+1)|0; [a[i],a[j]] = [a[j],a[i]]; }
+  return a;
+};
+function volley(tx,ty){
+  const load = rockets.length + queue.length;
+  if (tx!=null && load >= 14) return;              // слишком много ракет в воздухе
+  const n = load >= 7 ? 1 : 3 + (Math.random()*4|0);
+  const types = shuffle([...TYPES]).slice(0,n);
+  if (Math.random()<.22) types[Math.random()*n|0] = "heart";   // сердце бывает редко и только одно
+  const colors = shuffle([pick(PINK), pick(BLUE), ...shuffle(["#ffd27a","#86ffb4","#c79bff","#ff6a6a","#dfeaff","#ffa347"])].slice(0,n));
+  const sizes = shuffle([.5,.65,.8,.95,1.1,1.3]);
+  const slots = shuffle([...Array(n).keys()]);
+  slots.forEach((slot,i)=>{
+    const tap = i===0 && tx!=null;
+    const x = tap ? tx : W*(.1+.8*(slot+.5)/n) + rnd(-W*.04,W*.04);
+    const y = tap ? ty : H*(slot%2 ? rnd(.36,.56) : rnd(.13,.32));
+    const opt = {type:types[i], size:sizes[i]*rnd(.92,1.08), color:colors[i], T:tap ? .55 : rnd(.75,1.15)};
+    i===0 ? launch(x,y,opt) : later(rnd(.03,.4), ()=>launch(x,y,opt));
+  });
+}
+
+/* ---------- частицы ---------- */
+function star(x,y,vx,vy,color,o){
+  stars.push({x,y,vx,vy,color,k:o.k,g:o.g,t:0,life:o.life*rnd(.75,1.2),w:o.w*rnd(.75,1.2),len:o.len,
+              glitter:o.glitter||0,crackle:!!o.crackle && Math.random()<.5,keep:!!o.keep,
+              strobe:Math.random()<(o.strobe ?? .3),path:[x,y],n:0});
+}
+function spark(x,y,vx,vy,color,life,size,g=45){
+  sparks.push({x,y,vx,vy,color,t:0,life,size,g});
+}
+function addRay(x,y,vx,vy,color,o){
+  const spr = sprite(o.text, color, o.fs);
+  rays.push({x,y,ox:x,oy:y,vx,vy,color,spr,R:o.R,right:vx>=0,path:[x,y],
+             t:0,life:o.life*rnd(.85,1.15),k:o.k,g:o.g,twinkle:Math.random()<.45});
+}
+/* равномерная сфера звёзд: даёт объёмный, «настоящий» шар */
+function sphere(n,fn){
+  const spin = rnd(0,6.28), tilt = rnd(0,6.28), c = Math.cos(tilt), s = Math.sin(tilt);
+  for (let i=0;i<n;i++){
+    const z = 1-2*(i+.5)/n, r = Math.sqrt(1-z*z), a = i*2.39996+spin;
+    const x = r*Math.cos(a), y = r*Math.sin(a)*c - z*s;
+    const m = rnd(.93,1.07);
+    fn(x*m, y*m, i);
+  }
+}
+function light(x,y,color,size){
+  flashes.push({x,y,color,t:0,r:size*1.25});
+  for (let i=0;i<3;i++)
+    smoke.push({x:x+rnd(-size,size)*.3,y:y+rnd(-size,size)*.3,vx:rnd(-9,9),vy:rnd(-4,10),r:size*rnd(.6,1),t:0,life:rnd(1.2,2)});
+}
+
+/* ---------- взрывы ---------- */
+function heartBurst(x,y,r,fs){
+  const k = 2.3, o = {k,g:30,life:2.7,w:1.7,len:17,glitter:.09,strobe:.35};
+  const rot = rnd(-.22,.22), c = Math.cos(rot), s = Math.sin(rot);
+  const put = (a,m,fn)=>{
+    const hx = Math.sin(a)**3, hy = -(13*Math.cos(a)-5*Math.cos(2*a)-2*Math.cos(3*a)-Math.cos(4*a))/16;
+    const v = r*k*m*rnd(.975,1.025);
+    fn((hx*c-hy*s)*v, (hx*s+hy*c)*v, gradAt(hx,hy));
+  };
+  const outer = Math.round(Math.max(44, Math.min(90, r*.8))*q);
+  for (let i=0;i<outer;i++) put(i/outer*6.2832, 1, (vx,vy,col)=>star(x,y,vx,vy,col,o));
+  for (let i=0;i<outer*.55;i++) put(i/(outer*.55)*6.2832, .72, (vx,vy,col)=>star(x,y,vx,vy,col,{...o,w:1.1,len:13,life:2.2}));
+  const start = Math.random()*PHRASES.length|0, words = Math.max(8, Math.min(16, Math.round(r/9)));
+  for (let i=0;i<words;i++) put((i+.5)/words*6.2832, .93, (vx,vy,col)=>
+    addRay(x,y,vx,vy,col,{k,g:30,life:2.7,fs,R:r,text:PHRASES[(start+i*7)%PHRASES.length]}));
+  for (let i=0;i<30*q;i++){
+    const a = rnd(0,6.28), v = rnd(0,r*k*.5);
+    spark(x,y,Math.cos(a)*v,Math.sin(a)*v, i%2?"#ffd9e6":"#cdefff", rnd(.6,1.8), rnd(.8,1.8), 30);
+  }
+  light(x,y,pick([GRAD[1],GRAD[6],GRAD[3]]),r);
+  boom(x);
+}
+
+function explode(x,y,color,type,size){
+  const r = R*size, fs = Math.max(7, Math.round(FS*(size<.64?.72:size>1.08?1.2:1)*pick([.85,1,1.12])));
+  if (type==="willow") color = pick(["#ffd27a","#ffc15c","#ff9ed2","#9be4ff"]);
+  const second = pick(COLORS.filter(c=>c!==color));
+  const count = n=>Math.round(n*(.45+.55*size)*q);
+  const k = type==="willow" ? 1.45 : 2.1;
+  const o = {k,g:55,life:2.3,w:1.7,len:8};
+  const go = (n,m,col,extra={})=>sphere(n,(x1,y1)=>star(x,y,x1*r*m*k,y1*r*m*k,col,{...o,...extra}));
+
+  if (type==="peony"){ go(count(150),1.08,color,{len:6,w:2}); go(count(40),.45,"#ffe6a8",{w:1.3,life:1.6,len:5}); }
+  if (type==="chrysanthemum") go(count(160),1.1,color,{len:14,life:2.7,glitter:.11});
+  if (type==="willow") go(count(120),1.05,color,{g:100,life:3.6,len:20,w:1.3,glitter:.13,strobe:.1});
+  if (type==="crackle"){ go(count(110),1,color,{crackle:true,life:1.8}); go(count(45),.55,"#ffe6a8",{crackle:true,life:1.5,w:1.2}); }
+  if (type==="double"){ go(count(120),1.12,color,{len:9,glitter:.05}); go(count(70),.62,second,{w:1.5,len:6}); }
+  if (type==="ring"){
+    const n = count(80), tilt = rnd(0,3.14), sq = rnd(.3,.7), c = Math.cos(tilt), s = Math.sin(tilt);
+    for (let i=0;i<n;i++){
+      const a = i/n*6.2832, vx = Math.cos(a)*r*k*1.1, vy = Math.sin(a)*r*k*1.1*sq;
+      star(x,y,vx*c-vy*s,vx*s+vy*c,color,{...o,w:2.2,len:9});
+    }
+    go(count(60),.45,second,{w:1.4,len:6});
+  }
+  if (type==="palm"){
+    const arms = 7 + (Math.random()*4|0), turn = rnd(0,6.28);
+    for (let i=0;i<arms;i++){
+      const a = turn + i/arms*6.2832 + rnd(-.2,.2), v = r*k*rnd(.8,1.1);
+      for (let j=0;j<7;j++)
+        star(x,y,Math.cos(a)*v*(1-j*.035),Math.sin(a)*v*(1-j*.035)+rnd(-8,8),j<2?"#ffffff":color,
+             {...o,g:90,life:2.6,w:3.4-j*.35,len:16,glitter:.14});
+    }
+  }
+
+  // лучи из фраз
+  const words = Math.round(Math.max(7, Math.min(20, r/11))), turn = rnd(0,6.28), start = Math.random()*PHRASES.length|0;
+  for (let i=0;i<words;i++){
+    const a = turn + i/words*6.2832 + rnd(-.16,.16), v = r*k*rnd(.55,1.05);
+    addRay(x,y,Math.cos(a)*v,Math.sin(a)*v, type==="double"&&i%2?second:color,
+           {k,g:type==="willow"?100:55,life:type==="willow"?3.7:2.6,fs,R:r,text:PHRASES[(start+i*7)%PHRASES.length]});
+  }
+  light(x,y,color,r);
+  boom(x);
+}
+
+/* маленький салют, из которых складывается пасхалка */
+function miniExplode(x,y,m){
+  const k = 3.2, r = m.r;
+  sphere(Math.round(36*q),(x1,y1,i)=>
+    star(x,y,x1*r*k,y1*r*k,m.color,{k,g:11,life:m.life,w:1.3,len:12,glitter:.04,crackle:i%3===0,keep:true}));
+  sphere(12,(x1,y1)=>star(x,y,x1*r*k*.45,y1*r*k*.45,"#ffe3ee",{k,g:11,life:m.life*.6,w:1,len:5,keep:true}));
+  const start = Math.random()*PHRASES.length|0, fs = Math.max(6, Math.round(r*.2));
+  for (let i=0;i<5;i++){
+    const a = i/5*6.2832 + rnd(-.3,.3);
+    addRay(x,y,Math.cos(a)*r*k*1.25,Math.sin(a)*r*k*1.25,m.color,{k,g:11,life:m.life,fs,R:r*.6,text:PHRASES[(start+i*5)%PHRASES.length]});
+  }
+  light(x,y,m.color,r*1.4);
+  boom(x,true);
+}
+
+/* буквы как набор линий: по ним расставляются маленькие золотые салюты */
+const arc = (from,to)=>Array.from({length:25},(_,i)=>{
+  const a = from+(to-from)*i/24; return [.36+.36*Math.cos(a), .5+.5*Math.sin(a)];
+});
+const LETTERS = {
+  "С":[.66,[arc(.8,5.48)]],
+  "Н":[.6,[[[0,0],[0,1]],[[.6,0],[.6,1]],[[0,.5],[.6,.5]]]],
+  "О":[.72,[arc(0,6.2832)]],
+  "В":[.6,[[[0,0],[0,1]],[[0,0],[.35,0],[.5,.1],[.52,.26],[.43,.42],[.3,.48],[0,.48]],[[.3,.48],[.52,.56],[.6,.73],[.52,.92],[.35,1],[0,1]]]],
+  "Ы":[.82,[[[0,0],[0,1]],[[0,.48],[.24,.48],[.43,.6],[.46,.76],[.4,.92],[.24,1],[0,1]],[[.82,0],[.82,1]]]],
+  "М":[.8,[[[0,1],[0,0],[.4,.62],[.8,0],[.8,1]]]],
+  "Г":[.56,[[[0,1],[0,0],[.56,0]]]],
+  "Д":[.8,[[[.12,.84],[.24,.62],[.28,0],[.66,0],[.66,.84]],[[0,1.1],[0,.84],[.8,.84],[.8,1.1]]]],
+  "!":[.08,[[[.04,0],[.04,.66]],[[.04,.99],[.04,1]]]]
+};
+const GAP = .3, SPACE = .85;
+const widthOf = line=>[...line].reduce((w,c)=>w + (c===" " ? SPACE-GAP : LETTERS[c][0]+GAP), -GAP);
+
+function letterPoints(strokes,x,y,h){
+  const step = Math.max(5, h*.13), out = [];
+  for (const line of strokes){
+    const pts = line.map(([u,v])=>[x+u*h, y+v*h]);
+    const len = [0];
+    for (let i=1;i<pts.length;i++) len.push(len[i-1]+Math.hypot(pts[i][0]-pts[i-1][0], pts[i][1]-pts[i-1][1]));
+    const total = len[len.length-1], n = Math.max(1, Math.round(total/step));
+    for (let j=0;j<=n;j++){
+      const d = total*j/n;
+      let i = 1; while (i<len.length-1 && len[i]<d) i++;
+      const u = clamp((d-len[i-1])/((len[i]-len[i-1])||1));
+      const px = pts[i-1][0]+(pts[i][0]-pts[i-1][0])*u, py = pts[i-1][1]+(pts[i][1]-pts[i-1][1])*u;
+      if (!out.some(([a,b])=>Math.hypot(a-px,b-py) < step*.6)) out.push([px,py]);
+    }
+  }
+  return out;
+}
+
+/* зажигает одну букву: огоньки вспыхивают по очереди, будто её пишут */
+function igniteLetter(x,y,m){
+  m.points.forEach(([px,py],i)=>later(i*.018, ()=>{
+    golds.push({x:px,y:py,born:clock,end:m.end,size:Math.max(4.5,m.h*.11),ph:rnd(0,6.28),sp:rnd(5,11)});
+    const k = 5, v = m.h*.13*k;
+    for (let j=0;j<5;j++){
+      const a = j/5*6.2832 + rnd(-.4,.4);
+      star(px,py,Math.cos(a)*v,Math.sin(a)*v,"#ffd27a",{k,g:20,life:.7,w:.9,len:5,keep:true,strobe:0});
+    }
+  }));
+  flashes.push({x,y,color:"#ffb52e",t:0,r:m.h*.9});
+  boom(x,true);
+}
+
+/* пасхалка: сердце по очереди из маленьких салютов, а над ним золотые слова */
+function heartSalvo(){
+  const lines = W > H*1.15 ? ["С НОВЫМ ГОДОМ!"] : ["С НОВЫМ","ГОДОМ!"];
+  const h = Math.min(W*.9/Math.max(...lines.map(widthOf)), H*(lines.length>1 ? .1 : .14));
+  const top = Math.max(16, H*.07), textBottom = top + lines.length*h*1.45;
+  const room = H - 90 - textBottom;                // место под сердце над кнопками
+  const s = Math.max(50, Math.min(W*.4, room/2.2));  // половина ширины сердца
+  const cx = W/2, cy = textBottom + Math.max(0,(room-s*2.2)/2) + s*.93, N = 24;
+  queue = []; golds.length = 0; nextLaunch = clock + 12;   // обычный салют ждёт
+
+  const end = clock + 11;
+  let n = 0;
+  lines.forEach((line,row)=>{
+    let x = cx - widthOf(line)*h/2;
+    const y = top + row*h*1.45;
+    for (const ch of line){
+      if (ch===" "){ x += (SPACE-GAP)*h; continue; }
+      const [w,strokes] = LETTERS[ch];
+      const m = {points:letterPoints(strokes,x,y,h), h, end};
+      const lx = x + w*h/2, ly = y + h/2;
+      later(2.4 + n++*.22, ()=>launch(lx,ly,{x:lx+(cx-lx)*.3, T:.75, letter:m, color:"#ffd27a"}));
+      x += (w+GAP)*h;
+    }
+  });
+
+  const curve = a=>[Math.sin(a)**3, -(13*Math.cos(a)-5*Math.cos(2*a)-2*Math.cos(3*a)-Math.cos(4*a))/16];
+  const pts = [], len = [0];
+  for (let i=0;i<=400;i++){
+    pts.push(curve(Math.PI + i/400*6.2832));       // начинаем с нижнего острия
+    if (i) len.push(len[i-1] + Math.hypot(pts[i][0]-pts[i-1][0], pts[i][1]-pts[i-1][1]));
+  }
+  for (let i=0;i<N;i++){
+    const [hx,hy] = pts[len.findIndex(l=>l >= len[400]*i/N)];
+    const m = {r:s*.15, color:gradAt(hx,hy), life:8-i*.07};
+    later(.3+i*.1, ()=>launch(cx+s*hx, cy+s*hy, {x:cx+s*hx*.3, T:.8, mini:m, color:m.color}));
+  }
+}
+
+/* ---------- физика ---------- */
+function fly(p,dt,d){
+  p.vx *= d; p.vy = p.vy*d + p.g*dt;
+  p.x += p.vx*dt; p.y += p.vy*dt; p.t += dt;
+}
+
+function step(dt){
+  clock += dt;
+  if (clock >= nextLaunch){
+    if (stars.length < 1300*q) volley();
+    nextLaunch = clock + (calm ? rnd(2.6,3.4) : rnd(1.2,1.9));
+  }
+  for (let i=queue.length-1;i>=0;i--)
+    if (clock >= queue[i].at) queue.splice(i,1)[0].fn();
+  if (hold && clock - hold.t >= 5){ hold = null; heartSalvo(); }
+
+  for (let i=rockets.length-1;i>=0;i--){
+    const r = rockets[i];
+    r.t += dt; r.vy += r.g*dt; r.vx += r.ax*dt;
+    r.x += r.vx*dt + Math.sin(r.t*22)*r.wob; r.y += r.vy*dt;
+    r.trail.push(r.x,r.y); if (r.trail.length > 30) r.trail.splice(0,2);
+    for (let j=0;j<2;j++)
+      spark(r.x+rnd(-1.5,1.5),r.y,rnd(-20,20),rnd(10,80),j?"#ffd9a0":"#ff9a3c",rnd(.2,.6),rnd(.7,1.6));
+    if (r.t >= r.T){
+      rockets.splice(i,1);
+      if (r.letter) igniteLetter(r.x,r.y,r.letter);
+      else if (r.mini) miniExplode(r.x,r.y,r.mini);
+      else if (r.type==="heart"){
+        const hr = Math.min(R*rnd(.42,.72), W*.2);
+        heartBurst(r.x,r.y,hr,Math.max(7,Math.round(FS*(hr<90?.68:.85))));
+      } else explode(r.x,r.y,r.color,r.type,r.size);
+    }
+  }
+
+  const drag = new Map(), damp = k=>drag.get(k) ?? (drag.set(k,Math.exp(-k*dt)), drag.get(k));
+  for (let i=stars.length-1;i>=0;i--){
+    const p = stars[i];
+    fly(p,dt,damp(p.k));
+    if (p.t >= p.life){
+      if (p.crackle)
+        for (let j=0;j<4;j++) spark(p.x,p.y,rnd(-70,70),rnd(-70,70),j%2?"#ffffff":"#ffd27a",rnd(.1,.4),rnd(1,2.2));
+      stars.splice(i,1); continue;
+    }
+    if (p.n++%2===0){ p.path.push(p.x,p.y); if (p.path.length > p.len*2) p.path.splice(0,2); }
+    if (p.glitter && Math.random()<p.glitter*q && p.t < p.life*.85)
+      spark(p.x,p.y,rnd(-10,10),rnd(-8,16),Math.random()<.35?"#fff2cc":p.color,rnd(.35,1.1),rnd(.6,1.5),35);
+  }
+
+  for (let i=rays.length-1;i>=0;i--){
+    const p = rays[i];
+    fly(p,dt,damp(p.k));
+    if (p.t >= p.life){ rays.splice(i,1); continue; }
+    const path = p.path, n = path.length;
+    if (Math.hypot(p.x-path[n-2], p.y-path[n-1]) > 2.5){
+      path.push(p.x,p.y);
+      if (path.length > p.spr.w*.9+24) path.splice(0,2);
+    }
+  }
+
+  for (let i=golds.length-1;i>=0;i--){
+    const p = golds[i];
+    if (clock >= p.end){ golds.splice(i,1); continue; }
+    if (Math.random() < .01*q) spark(p.x,p.y,rnd(-8,8),rnd(0,14),Math.random()<.3?"#fff2cc":"#ffb52e",rnd(.4,1.1),rnd(.7,1.5),30);
+  }
+
+  if (rays.length > 260) rays.splice(0, rays.length-260);
+  if (stars.length > 3000*q) stars.splice(0, stars.length-Math.round(3000*q));
+
+  const ds = damp(1.7);
+  for (let i=sparks.length-1;i>=0;i--){
+    fly(sparks[i],dt,ds);
+    if (sparks[i].t >= sparks[i].life) sparks.splice(i,1);
+  }
+  if (sparks.length > 2200*q) sparks.splice(0, sparks.length-2200*q);
+
+  for (let i=flashes.length-1;i>=0;i--){ flashes[i].t += dt; if (flashes[i].t>.7) flashes.splice(i,1); }
+  for (let i=smoke.length-1;i>=0;i--){
+    const m = smoke[i]; m.t += dt; m.x += m.vx*dt; m.y += m.vy*dt; m.r += 14*dt;
+    if (m.t >= m.life) smoke.splice(i,1);
+  }
+}
+
+/* Всё рисуется заново каждый кадр, поэтому следы не «застревают» на небе */
+const TAIL = [[0,.34,.14,.45],[.34,.67,.38,.75],[.67,1,.8,1]];   // часть хвоста: от, до, яркость, толщина
+function drawStars(){
+  const batch = new Map();
+  for (const p of stars){
+    const left = 1 - p.t/p.life;
+    const fade = clamp(left*2.4);
+    // белая вспышка в начале, в конце тлеющий уголёк
+    const col = p.t<.11 ? "#fff3da" : (left<.16 && !p.keep && !GRAD.includes(p.color)) ? "#ff8a3c" : p.color;
+    const path = p.path, m = path.length/2;
+    for (const [from,to,light_,thick] of TAIL){
+      const level = Math.round(fade*light_*10);
+      if (!level) continue;
+      const key = col+"|"+level+"|"+Math.max(1,Math.round(p.w*thick*2));
+      let list = batch.get(key);
+      if (!list) batch.set(key, list=[]);
+      const a = Math.floor(from*m), b = to===1 ? m : Math.floor(to*m);
+      if (a>=m) continue;
+      list.push(NaN, path[a*2], path[a*2+1]);
+      for (let j=a+1;j<=Math.min(b,m-1);j++) list.push(path[j*2],path[j*2+1]);
+      if (to===1) list.push(p.x,p.y);
+    }
+  }
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  for (const [key,list] of batch){
+    const [col,level,w] = key.split("|");
+    ctx.strokeStyle = col; ctx.globalAlpha = level/10; ctx.lineWidth = w/2;
+    ctx.beginPath();
+    for (let i=0;i<list.length;){
+      if (Number.isNaN(list[i])){ ctx.moveTo(list[i+1],list[i+2]); i+=3; }
+      else { ctx.lineTo(list[i],list[i+1]); i+=2; }
+    }
+    ctx.stroke();
+  }
+  // горящие головки звёзд, часть из них мерцает
+  for (const p of stars){
+    const left = 1 - p.t/p.life;
+    if (p.strobe && left<.45 && Math.random()<.55) continue;
+    const r = p.w*(left<.45 && p.strobe ? 4.4 : 2.9);
+    ctx.globalAlpha = clamp(left*2.4);
+    ctx.drawImage(glow(p.color), p.x-r, p.y-r, r*2, r*2);
+  }
+}
+
+function drawSparks(){
+  ctx.setTransform(DPR,0,0,DPR,0,0); ctx.lineCap = "round";
+  for (const s of sparks){
+    const a = clamp(1 - s.t/s.life);
+    if (a<.6 && Math.random()<.45) continue;
+    ctx.globalAlpha = a; ctx.fillStyle = s.color;
+    ctx.fillRect(s.x-s.size/2, s.y-s.size/2, s.size, s.size);
+  }
+  for (const r of rockets){
+    const t = r.trail; ctx.strokeStyle = "#ffd28a";
+    for (let i=2;i<t.length;i+=2){
+      ctx.globalAlpha = (i/t.length)**2; ctx.lineWidth = .5+2.4*i/t.length;
+      ctx.beginPath(); ctx.moveTo(t[i-2],t[i-1]); ctx.lineTo(t[i],t[i+1]); ctx.stroke();
+    }
+    ctx.globalAlpha = 1; ctx.drawImage(glow("#ffc46b"), r.x-9, r.y-9, 18, 18);
+  }
+}
+
+/* золотые буквы мерцают, а в конце осыпаются вниз */
+function drawGolds(){
+  for (const p of golds){
+    const left = p.end - clock, fall = Math.max(0, 1.8-left);
+    if (fall && Math.random() < fall*.25) continue;
+    const r = p.size*(clock-p.born<.2 ? 1.8 : .85+.25*Math.sin(clock*p.sp+p.ph));
+    ctx.globalAlpha = clamp(left/1.8);
+    ctx.drawImage(glow("#ffb52e"), p.x-r, p.y-r + fall*fall*14, r*2, r*2);
+  }
+}
+
+/* ---------- отрисовка ---------- */
+function drawRay(p){
+  const {c,w,h} = p.spr, path = p.path;
+  let alpha = clamp(p.t*8) * clamp((p.life-p.t)/(p.life*.42));
+  if (p.twinkle && p.t > p.life*.66) alpha *= Math.random()<.35 ? .15 : 1;
+  if (alpha < .02) return;
+
+  const sw = Math.max(4, p.spr.fs*.55), gap = 5;
+  let ax = p.x, ay = p.y, i = path.length-2, walked = 0;
+  let bx = path[i], by = path[i+1], len = Math.hypot(bx-ax,by-ay);
+
+  for (let s0=0; s0<w; s0+=sw){
+    const part = Math.min(sw, w-s0), mid = gap + s0 + part/2;
+    while (walked+len < mid){
+      if (i<2) return;
+      walked += len; ax = bx; ay = by; i -= 2; bx = path[i]; by = path[i+1];
+      len = Math.hypot(bx-ax,by-ay);
+    }
+    const u = len ? (mid-walked)/len : 0;
+    const x = ax+(bx-ax)*u, y = ay+(by-ay)*u;
+    const from = Math.hypot(x-p.ox, y-p.oy);
+    const a = alpha * clamp((from - p.R*.14)/(p.R*.22)) * (1 - .35*s0/w);
+    if (a < .02) continue;
+    // направление чтения: всегда слева направо относительно луча
+    let dx = (bx-ax)/(len||1), dy = (by-ay)/(len||1);
+    if (p.right){ dx = -dx; dy = -dy; }
+    const src = p.right ? w-s0-part : s0;
+    ctx.globalAlpha = a;
+    ctx.setTransform(dx*DPR, dy*DPR, -dy*DPR, dx*DPR, x*DPR, y*DPR);
+    ctx.drawImage(c, src*DPR, 0, (part+.6)*DPR, h*DPR, -part/2, -h/2, part+.6, h);
+  }
+}
+
+function render(){
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1;
+  ctx.fillStyle = "#000"; ctx.fillRect(0,0,view.width,view.height);
+  ctx.globalCompositeOperation = "lighter";
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+
+  // дым, подсвеченный взрывом, быстро рассеивается
+  for (const m of smoke){
+    ctx.globalAlpha = .2*(1-m.t/m.life)*clamp(m.t*5);
+    ctx.drawImage(puff, m.x-m.r, m.y-m.r, m.r*2, m.r*2);
+  }
+  for (const s of flashes){
+    ctx.globalAlpha = (1-s.t/.7)**3*(calm?.15:.5);
+    ctx.drawImage(glow(s.color), s.x-s.r, s.y-s.r, s.r*2, s.r*2);
+  }
+  drawStars();
+  drawSparks();
+  drawGolds();
+
+  for (const p of rays) drawRay(p);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  for (const p of rays){
+    ctx.globalAlpha = clamp((p.life-p.t)/(p.life*.5));
+    ctx.drawImage(glow(p.color), p.x-5, p.y-5, 10, 10);
+  }
+
+  // мягкое свечение вокруг всего яркого
+  g1.drawImage(view,0,0,view.width,view.height,0,0,b1.width,b1.height);
+  g2.drawImage(b1,0,0,b1.width,b1.height,0,0,b2.width,b2.height);
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.globalAlpha = .45; ctx.drawImage(b1,0,0,view.width,view.height);
+  ctx.globalAlpha = .5; ctx.drawImage(b2,0,0,view.width,view.height);
+}
+
+/* ---------- звук (только после нажатия кнопки) ---------- */
+let audio = null, soundOn = false, noise = null;
+function burstNoise(when,dur,type,freq,vol,pan){
+  const src = audio.createBufferSource(), flt = audio.createBiquadFilter(), gain = audio.createGain();
+  src.buffer = noise; flt.type = type; flt.frequency.value = freq;
+  gain.gain.setValueAtTime(vol,when); gain.gain.exponentialRampToValueAtTime(.001,when+dur);
+  let out = gain;
+  if (audio.createStereoPanner){ const p = audio.createStereoPanner(); p.pan.value = pan; gain.connect(p); out = p; }
+  src.connect(flt); flt.connect(gain); out.connect(audio.destination);
+  src.start(when, Math.random()*.5); src.stop(when+dur);
+}
+function boom(x,small){
+  if (!soundOn || !audio) return;
+  const t = audio.currentTime+.05, pan = (x/W)*1.6-.8;
+  burstNoise(t,small?.5:1.3,"lowpass",rnd(220,420),small?.22:.55,pan);
+  for (let i=0;i<(small?4:18);i++) burstNoise(t+rnd(.3,1.7),.035,"highpass",3500,rnd(.02,.09),pan+rnd(-.2,.2));
+}
+
+document.getElementById("soundBtn").onclick = e=>{
+  soundOn = !soundOn;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (soundOn && !audio && AC){
+    audio = new AC();
+    noise = audio.createBuffer(1, audio.sampleRate*2, audio.sampleRate);
+    const d = noise.getChannelData(0);
+    for (let i=0;i<d.length;i++) d[i] = Math.random()*2-1;
+  }
+  audio?.resume();
+  e.target.setAttribute("aria-pressed",soundOn);
+  e.target.textContent = soundOn ? "Выключить звук" : "Включить звук";
+};
+document.getElementById("salvoBtn").onclick = ()=>{ volley(); later(.45, ()=>volley()); };
+const wake = ()=>{ if (soundOn && audio && audio.state !== "running") audio.resume(); };
+addEventListener("touchend", wake); addEventListener("click", wake);
+document.addEventListener("visibilitychange", ()=>{ if (!document.hidden) wake(); });
+view.addEventListener("pointerdown", e=>{
+  volley(e.clientX,e.clientY);
+  hold = {id:e.pointerId, t:clock};   // 5 секунд = пасхалка
+});
+for (const type of ["pointerup","pointercancel"])
+  addEventListener(type, e=>{ if (hold && hold.id===e.pointerId) hold = null; });
+view.addEventListener("contextmenu", e=>e.preventDefault());
+
+/* ---------- старт ---------- */
+let rt; addEventListener("resize",()=>{ clearTimeout(rt); rt = setTimeout(resize,120); });
+resize();
+
+// небо уже в огнях с первого кадра
+volley(); nextLaunch = 1.3;
+for (let i=0;i<110;i++) step(1/60);
+
+let last = performance.now(), acc = 0, slow = 16;
+function frame(now){
+  slow += (Math.min(100,now-last)-slow)*.05;
+  q = Math.max(.45, Math.min(1, q + (slow>26 ? -.004 : slow<19 ? .002 : 0)));
+  acc += Math.min(.066,(now-last)/1000); last = now;
+  while (acc >= 1/60){ step(1/60); acc -= 1/60; }
+  render();
+  requestAnimationFrame(frame);
+}
+render();
+requestAnimationFrame(frame);
+</script>
